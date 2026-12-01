@@ -5,7 +5,8 @@ import {readFile, writeFile} from 'node:fs/promises';
 const SRC = {
   twsePrice: 'https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL',
   tpexPrice: 'https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes',
-  twseExDiv: 'https://openapi.twse.com.tw/v1/exchangeReport/TWT48U',
+  twseExDiv: 'https://www.twse.com.tw/rwd/zh/exRight/TWT48U?response=json',
+  tpexExDiv: 'https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost',
   finmind: 'https://api.finmindtrade.com/api/v4/data',
 };
 
@@ -47,20 +48,27 @@ async function prices() {
 
 async function dividends(old) {
   const items = new Map((old.items || []).map(i => [`${i.code}|${i.exDate}`, i]));
-  try {
-    const rows = await getJSON(SRC.twseExDiv);
-    if (rows[0]) log('除權息預告欄位：', Object.keys(rows[0]).join(', '));
-    for (const r of rows) {
-      const code = String(pick(r, /^Code$/i, /代號/) ?? '').trim();
-      const exDate = toISO(pick(r, /^Date$/i, /除權.*日期|日期/));
-      const cash = toNum(pick(r, /Cash.*Div/i, /現金股利/));
-      const stock = toNum(pick(r, /StockDividend|Ratio/i, /無償配股|股票股利/));
-      if (!code || !exDate) continue;
-      const k = `${code}|${exDate}`, prev = items.get(k) || {};
-      items.set(k, {...prev, code, name: String(pick(r, /^Name$/i, /名稱/) ?? prev.name ?? '').trim(), exDate,
-        cash: cash ?? prev.cash ?? 0, stock: stock ? stock * 10 / 1000 : prev.stock ?? 0, payDate: prev.payDate || ''});
-    }
-  } catch (e) { console.warn('⚠ 除權息預告抓取失敗：', e.message); }
+  const put = (code, name, exDate, cash, ratio) => {
+    if (!code || !exDate) return;
+    const k = `${code}|${exDate}`, prev = items.get(k) || {};
+    items.set(k, {...prev, code, name: name || prev.name || '', exDate,
+      cash: cash || prev.cash || 0,                      // 尚未公告時為 0，之後自動更新
+      stock: ratio ? +(ratio * 10).toFixed(6) : prev.stock || 0,  // 每股配股率 → 每股股票股利（元）
+      payDate: prev.payDate || ''});
+  };
+  try { // 上市：證交所除權除息預告表（fields + data 陣列）
+    const j = await getJSON(SRC.twseExDiv);
+    const f = j.fields || [], col = re => f.findIndex(x => re.test(x));
+    const [cD, cC, cN, cR, cCash] = [col(/除權除息日期/), col(/股票代號/), col(/名稱/), col(/無償配股率/), col(/現金股利/)];
+    log('上市除權息欄位：', f.join(', '));
+    for (const r of j.data || []) put(String(r[cC]).trim(), String(r[cN]).trim(), toISO(r[cD]), toNum(r[cCash]), toNum(r[cR]));
+    log(`上市除權息 ${(j.data || []).length} 筆`);
+  } catch (e) { console.warn('⚠ 上市除權息預告抓取失敗：', e.message); }
+  try { // 上櫃：櫃買中心除權除息預告表
+    const rows = await getJSON(SRC.tpexExDiv);
+    for (const r of rows) put(String(r.SecuritiesCompanyCode).trim(), String(r.CompanyName).trim(), toISO(r.ExRrightsExDividendDate), toNum(r.CashDividend), toNum(r.StockDividendRatio));
+    log(`上櫃除權息 ${rows.length} 筆`);
+  } catch (e) { console.warn('⚠ 上櫃除權息預告抓取失敗：', e.message); }
 
   // 用 FinMind 補「現金股利發放日」：只查即將除息、還沒有發放日的股票（公開代號，非你的持股）
   const today = new Date().toISOString().slice(0, 10);
