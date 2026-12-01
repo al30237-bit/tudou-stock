@@ -139,7 +139,11 @@ function mergePublicDivs() {
   for (const it of DIVDATA.items || []) {
     if (!codes.has(it.code)) continue;
     const ex = S.divs.find(d => d.code === it.code && d.exDate === it.exDate);
-    if (ex) { if (!ex.payDate && it.payDate) { ex.payDate = it.payDate; added++; } continue; }
+    if (ex) {
+      if (!ex.payDate && it.payDate) { ex.payDate = it.payDate; added++; }
+      if (ex.auto && !ex.received && ((+it.cash || 0) !== ex.cash || (+it.stock || 0) !== ex.stock)) { ex.cash = +it.cash || 0; ex.stock = +it.stock || 0; added++; }
+      continue;
+    }
     if (it.exDate < S.created) continue;
     S.divs.push({id: uid(), code: it.code, name: it.name || stockName(it.code), exDate: it.exDate,
       payDate: it.payDate || '', cash: +it.cash || 0, stock: +it.stock || 0, received: null, auto: true});
